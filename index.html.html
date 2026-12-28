@@ -1,0 +1,285 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Bot Chess</title>
+<meta name="claude:search" content="A chess game against a computer opponent with Easy, Normal, Hard and Extreme levels. Pick a color, tap a piece to see its moves, and undo mistakes. A green tournament-style board.">
+<style>
+:root{--bg:#eef1ec;--ink:#17241d;--card:#fff;--lt:#e9e4cf;--dk:#4f7a5b;--hi:#f2c14e;color-scheme:light;box-sizing:border-box;padding-top:env(safe-area-inset-top,0px);padding-bottom:env(safe-area-inset-bottom,0px)}
+@media(prefers-color-scheme:dark){:root:not([data-theme=light]){--bg:#15201a;--ink:#e8eee8;--card:#223128;color-scheme:dark}}
+:root[data-theme=dark]{--bg:#15201a;--ink:#e8eee8;--card:#223128;color-scheme:dark}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px system-ui,sans-serif}
+main{max-width:520px;margin:auto;padding:16px}
+h1{font:700 2rem Georgia,serif;margin:0 0 12px}
+.row{display:flex;gap:8px;flex-wrap:wrap;margin:10px 0}
+button,select{font:inherit;padding:10px 12px;border-radius:8px;border:1px solid var(--dk);background:var(--card);color:var(--ink);cursor:pointer;flex:1}
+#board{display:grid;grid-template-columns:repeat(8,1fr);aspect-ratio:1;border:4px solid var(--ink);container-type:inline-size}
+.sq{border:0;border-radius:0;padding:0;background:var(--lt);font-size:9.5cqw;line-height:1;position:relative;min-width:0;min-height:0;overflow:hidden;font-family:"Segoe UI Symbol","Noto Sans Symbols2",serif}
+.sq.d{background:var(--dk)}
+.sq.last{box-shadow:inset 0 0 0 100px #f2c14e66}
+.sq.sel{background:var(--hi)}
+.sq.chk{background:#d9534f}
+.sq.can::after{content:"";position:absolute;inset:36%;border-radius:50%;background:#0006}
+.sq.can.occ::after{inset:4%;background:none;border:4px solid #0006}
+.sq svg{position:absolute;inset:6%;width:88%;height:88%;stroke-width:1.6;stroke-linejoin:round}
+.w{fill:#fffdf5;stroke:#1b1b1b}.b{fill:#26262b;stroke:#e8e8e8}
+.moved svg{animation:pop .25s ease-out}@keyframes pop{from{transform:scale(1.35)}}
+@media(prefers-reduced-motion:reduce){.moved svg{animation:none}}
+.c{position:absolute;left:2px;font:600 2.6cqw system-ui;color:#000a}.c.f{left:auto;right:2px;bottom:1px}.c.n{top:1px}
+[data-board=wood]{--lt:#f0d9b5;--dk:#a97650}[data-board=ocean]{--lt:#dce8f0;--dk:#4c7ea8}[data-board=grape]{--lt:#ece3f4;--dk:#7d5ba6}[data-board=candy]{--lt:#ffe6ee;--dk:#d9668f}[data-board=slate]{--lt:#d5d9de;--dk:#68727f}
+[data-piece=royal] .w{fill:#ffd86b}[data-piece=royal] .b{fill:#5b1e6e}
+[data-piece=neon] .w{fill:#5ff5ff;stroke:#063b40}[data-piece=neon] .b{fill:#ff3fb4;stroke:#3d0528}
+label{display:flex;gap:6px;align-items:center}details{margin:10px 0}summary{cursor:pointer;font-weight:700}
+#status{font-weight:700;min-height:1.4em}
+#promo[hidden]{display:none}
+#promo button{font-size:2rem}
+</style>
+</head>
+<body>
+<main>
+<h1>Bot Chess</h1>
+<div class="row">
+<select id="level" aria-label="Difficulty"><option value="0">Easy bot</option><option value="1" selected>Normal bot</option><option value="2">Hard bot</option><option value="3">Extreme bot</option></select>
+<select id="color" aria-label="Your color"><option value="1">Play white</option><option value="-1">Play black</option></select>
+</div>
+<p id="status" role="status"></p>
+<div id="board"></div>
+<div class="row" id="promo" hidden></div>
+<details><summary>Board settings</summary>
+<div class="row"><select id="board_" aria-label="Board colors"><option value="green">Green board</option><option value="wood">Wood board</option><option value="ocean">Ocean board</option><option value="grape">Grape board</option><option value="candy">Candy board</option><option value="slate">Slate board</option></select>
+<select id="piece" aria-label="Piece colors"><option value="classic">Classic pieces</option><option value="royal">Royal pieces</option><option value="neon">Neon pieces</option></select></div>
+<div class="row"><label><input type="checkbox" id="dots" checked>Move dots</label><label><input type="checkbox" id="coords" checked>Letters and numbers</label><label><input type="checkbox" id="sound" checked>Sound</label></div></details>
+<div class="row"><button id="flip">Flip board</button><button id="undo">Undo move</button><button id="new">New game</button></div>
+</main>
+<script id="engine">
+const VAL=[0,100,320,330,500,900,0],GLYPH=['','♟','♞','♝','♜','♛','♚'];
+const N=[-33,-31,-18,-14,14,18,31,33],DIAG=[-17,-15,15,17],ORTH=[-16,-1,1,16],ALL=DIAG.concat(ORTH);
+const MASK={112:2,116:3,119:1,0:8,4:12,7:4};
+let B,side,rights,ep,half,hist,seen,me=1,sel=null,last=null,over=false,busy=false,timer;
+
+function attacked(s,by){
+  for(const d of [15,17]){const t=s+by*d;if(!(t&136)&&B[t]===by)return true}
+  for(const d of N){const t=s+d;if(!(t&136)&&B[t]===2*by)return true}
+  for(const d of ALL){
+    const diag=DIAG.includes(d);let t=s+d,first=true;
+    while(!(t&136)){
+      const p=B[t]*by;
+      if(B[t]){if(p===5||p===(diag?3:4)||(first&&p===6))return true;break}
+      t+=d;first=false;
+    }
+  }
+  return false;
+}
+const inCheck=c=>attacked(B.indexOf(6*c),-c);
+
+function pseudo(capsOnly){
+  const out=[];
+  const add=(f,t,x)=>{if(!capsOnly||B[t]||x&&(x.ep||x.pr))out.push(Object.assign({f,t,cap:B[t]},x))};
+  for(let f=0;f<120;f++){
+    if(f&136||B[f]*side<=0)continue;
+    const p=Math.abs(B[f]);
+    if(p===1){
+      const d=-16*side,r=f>>4,pawn=t=>{if((t>>4)%7===0)for(const pr of [5,4,3,2])add(f,t,{pr});else add(f,t)};
+      if(!B[f+d]){pawn(f+d);if(r===(side>0?6:1)&&!B[f+2*d])add(f,f+2*d,{dbl:1})}
+      for(const t of [f+d-1,f+d+1]){
+        if(t&136)continue;
+        if(B[t]*side<0)pawn(t);else if(t===ep)add(f,t,{ep:1});
+      }
+      continue;
+    }
+    const dirs=p===2?N:p===3?DIAG:p===4?ORTH:ALL,slide=p>2&&p<6;
+    for(const d of dirs){
+      let t=f+d;
+      while(!(t&136)&&B[t]*side<=0){add(f,t);if(B[t]||!slide)break;t+=d}
+    }
+    if(p===6&&!capsOnly&&f===(side>0?116:4)&&!attacked(f,-side)){
+      const k=side>0?1:4;
+      if(rights&k&&B[f+3]===4*side&&!B[f+1]&&!B[f+2]&&!attacked(f+1,-side))add(f,f+2,{castle:1});
+      if(rights&k*2&&B[f-4]===4*side&&!B[f-1]&&!B[f-2]&&!B[f-3]&&!attacked(f-1,-side))add(f,f-2,{castle:1});
+    }
+  }
+  return out;
+}
+function make(m){
+  const u={rights,ep,half,p:B[m.f]};
+  half=m.cap||Math.abs(u.p)===1?0:half+1;
+  B[m.t]=m.pr?m.pr*side:u.p;B[m.f]=0;
+  if(m.ep)B[m.t+16*side]=0;
+  if(m.castle){const a=m.t>m.f?m.f+3:m.f-4,z=(m.f+m.t)/2;B[z]=B[a];B[a]=0}
+  rights&=~(MASK[m.f]|0)&~(MASK[m.t]|0);
+  ep=m.dbl?(m.f+m.t)/2:-1;side=-side;
+  return u;
+}
+function unmake(m,u){
+  side=-side;({rights,ep,half}=u);
+  B[m.f]=u.p;B[m.t]=m.cap;
+  if(m.ep)B[m.t+16*side]=-side;
+  if(m.castle){const a=m.t>m.f?m.f+3:m.f-4,z=(m.f+m.t)/2;B[a]=B[z];B[z]=0}
+}
+function legal(){
+  return pseudo().filter(m=>{const c=side,u=make(m),ok=!inCheck(c);unmake(m,u);return ok});
+}
+const key=()=>B.join()+side+rights+ep;
+
+function evaluate(){
+  let s=0,mat=0;
+  for(let i=0;i<120;i++)if(!(i&136)&&B[i]){const p=Math.abs(B[i]);if(p>1)mat+=VAL[p]}
+  const end=mat<2600;
+  for(let i=0;i<120;i++){
+    if(i&136||!B[i])continue;
+    const p=Math.abs(B[i]),c=B[i]>0?1:-1,f=i&7,r=c>0?7-(i>>4):i>>4;
+    const mid=7-Math.abs(2*f-7)/2-Math.abs(2*(i>>4)-7)/2;
+    let v=VAL[p];
+    if(p===1)v+=r*(end?14:5)+(f>2&&f<5?r*5:0);
+    else if(p===2||p===3)v+=mid*7-(r===0?18:0);
+    else if(p===4)v+=r===6?20:0;
+    else if(p===5)v+=mid*2;
+    else v+=end?mid*10:-mid*8-r*15+(r===0&&(f<3||f>5)?30:0);
+    s+=v*c;
+  }
+  return s*side;
+}
+const order=ms=>ms.sort((a,b)=>score(b)-score(a));
+const score=m=>(m.cap?10*VAL[Math.abs(m.cap)]-VAL[Math.abs(B[m.f])]/10+1000:0)+(m.pr?VAL[m.pr]:0);
+let deadline,nodes;
+function search(depth,a,b,ply){
+  if((++nodes&1023)===0&&Date.now()>deadline)throw 0;
+  const q=depth<=0;
+  if(q){const s=evaluate();if(s>=b||ply>8)return s;if(s>a)a=s}
+  else if(half>=100)return 0;
+  const c=side;let any=false;
+  for(const m of order(pseudo(q))){
+    const u=make(m);
+    if(inCheck(c)){unmake(m,u);continue}
+    any=true;
+    const s=-search(depth-1,-b,-a,ply+1);
+    unmake(m,u);
+    if(s>=b)return s;
+    if(s>a)a=s;
+  }
+  if(!any&&!q)return inCheck(c)?-100000+ply:0;
+  return a;
+}
+function choose(level){
+  let moves=order(legal());
+  if(level===0&&Math.random()<.55)return moves[Math.random()*moves.length|0];
+  const max=[1,2,3,20][level],noise=[120,35,6,0][level];
+  const snap=[B.slice(),side,rights,ep,half];
+  deadline=Date.now()+(level===3?3000:8000);nodes=0;
+  let best=moves[0];
+  try{
+    for(let d=1;d<=max;d++){
+      let top=-1e9,pick=null;const scores=new Map;
+      for(const m of moves){
+        const u=make(m);
+        let s=seen.has(key())?0:-search(d-1,-1e9,noise?1e9:-top,1);
+        unmake(m,u);
+        s+=Math.random()*noise;scores.set(m,s);
+        if(s>top){top=s;pick=m}
+      }
+      best=pick;moves.sort((x,y)=>(y===best)-(x===best)||scores.get(y)-scores.get(x));
+      if(top>90000)break;
+    }
+  }catch(e){if(e!==0)throw e;B=snap[0];[,side,rights,ep,half]=snap}
+  return best;
+}
+
+</script>
+<script>
+const $=id=>document.getElementById(id);
+const base='<path d="M9 40h27v-5H9z"/>';
+const SHAPE=['','<circle cx="22.5" cy="13" r="6"/><path d="M17 20h11l-2 4q6 4 6 11H13q0-7 6-11z"/>',
+'<path d="M13 35q0-10 10-16l-10 4-4-5 9-9 2-5 5 4q11 4 11 17v10z"/><circle cx="19" cy="13" r="1"/>',
+'<circle cx="22.5" cy="6" r="3"/><path d="M22.5 9q11 8 7 18l3 8h-20l3-8q-4-10 7-18zM22.5 14v9m-4-5h8"/>',
+'<path d="M11 8h5v4h4V8h5v4h4V8h5v10l-4 3v9l3 5H12l3-5v-9l-4-3z"/>',
+'<path d="M11 35L7 12l9 11 6.5-16L29 23l9-11-4 23z"/><circle cx="7" cy="11" r="3"/><circle cx="22.5" cy="6" r="3"/><circle cx="38" cy="11" r="3"/>',
+'<path d="M20 3h5v4h4v5h-4v6h-5v-6h-4V7h4zM12 35q-10-13 1-17 7-2 9.500 5 2.500-7 9.500-5 11 4 1 17z"/>'];
+const icon=p=>'<svg viewBox="0 0 45 45" class="'+(p>0?'w':'b')+'" aria-hidden="true">'+SHAPE[Math.abs(p)]+base+'</svg>';
+let flipped=false,fresh=false,ac,worker=null,job=0;
+function beep(f){if(!$('sound').checked)return;try{ac=ac||new AudioContext;ac.resume();const o=ac.createOscillator(),g=ac.createGain();o.frequency.value=f;o.type='triangle';g.gain.setValueAtTime(.15,ac.currentTime);g.gain.exponentialRampToValueAtTime(.001,ac.currentTime+.12);o.connect(g).connect(ac.destination);o.start();o.stop(ac.currentTime+.13)}catch(e){}}
+function think(level,done){
+  const id=++job,local=()=>{if(id===job)done(choose(level))};
+  try{
+    if(!worker)worker=new Worker(URL.createObjectURL(new Blob([$('engine').textContent+';onmessage=e=>{({B,side,rights,ep,half,seen}=e.data);postMessage({id:e.data.id,m:choose(e.data.level)})}'])));
+    worker.onmessage=e=>{if(e.data.id===job)done(e.data.m)};
+    worker.onerror=()=>{worker=null;local()};
+    worker.postMessage({id,level,B,side,rights,ep,half,seen});
+  }catch(e){local()}
+}
+function stop(){job++;clearTimeout(timer);if(worker){worker.terminate();worker=null}busy=false}
+function result(){
+  if(!legal().length)return inCheck(side)?(side===me?'Checkmate. The bot wins.':'Checkmate. You win!'):'Stalemate. It’s a draw.';
+  const rest=B.filter(p=>p&&Math.abs(p)!==6);
+  if(half>=100||!rest.length||rest.length===1&&[2,3].includes(Math.abs(rest[0])))return 'Draw.';
+  if(seen.get(key())>=3)return 'Draw by repetition.';
+  return null;
+}
+function draw(){
+  const r=result();over=!!r;
+  $('status').textContent=r||(side===me?(inCheck(side)?'Check! Your move.':'Your move.'):'Bot is thinking…');
+  const targets=sel===null?[]:legal().filter(m=>m.f===sel).map(m=>m.t);
+  const check=inCheck(side)?B.indexOf(6*side):-1;
+  const el=$('board');el.textContent='';
+  for(let i=0;i<64;i++){
+    const j=(me>0)!==flipped?i:63-i,s=(j>>3)*16+(j&7),p=B[s],b=document.createElement('button');
+    b.className='sq'+(((s>>4)+(s&7))%2?' d':'')+(last&&(last.f===s||last.t===s)?' last':'')+(sel===s?' sel':'')+(check===s?' chk':'')+(targets.includes(s)&&$('dots').checked?' can'+(p?' occ':''):'');
+    b.setAttribute('aria-label','abcdefgh'[s&7]+(8-(s>>4))+(p?' '+(p>0?'white ':'black ')+['','pawn','knight','bishop','rook','queen','king'][Math.abs(p)]:''));
+    if(p)b.innerHTML=icon(p);
+    if(last&&last.t===s&&fresh)b.classList.add('moved');
+    if($('coords').checked){if(i%8===0)b.insertAdjacentHTML('beforeend','<i class="c n">'+(8-(s>>4))+'</i>');if(i>55)b.insertAdjacentHTML('beforeend','<i class="c f">'+'abcdefgh'[s&7]+'</i>')}
+    b.onclick=()=>tap(s);el.append(b);
+  }
+  fresh=false;
+}
+function play(m){
+  hist.push({b:B.slice(),side,rights,ep,half,last,seen:new Map(seen)});
+  beep(m.cap||m.ep?220:440);make(m);last=m;sel=null;fresh=true;
+  seen.set(key(),(seen.get(key())||0)+1);
+  draw();botTurn();
+}
+function botTurn(){
+  stop();
+  if(over||side===me)return;
+  busy=true;
+  timer=setTimeout(()=>think(+$('level').value,m=>{busy=false;play(m)}),350);
+}
+function tap(s){
+  if(busy||over||side!==me)return;
+  $('promo').hidden=true;
+  const ms=legal().filter(m=>m.f===sel&&m.t===s);
+  if(ms.length>1){
+    const box=$('promo');box.hidden=false;box.textContent='';
+    for(const m of ms){const b=document.createElement('button');b.innerHTML=icon(m.pr*side);b.style.height='64px';b.style.position='relative';b.className='sq';b.setAttribute('aria-label','Promote to '+['','','knight','bishop','rook','queen'][m.pr]);b.onclick=()=>{box.hidden=true;play(m)};box.append(b)}
+  }else if(ms.length)play(ms[0]);
+  else{sel=B[s]*me>0?s:null;draw()}
+}
+function reset(){
+  stop();flipped=false;
+  B=Array(128).fill(0);
+  [4,2,3,5,6,3,2,4].forEach((p,i)=>{B[i]=-p;B[16+i]=-1;B[96+i]=1;B[112+i]=p});
+  side=1;rights=15;ep=-1;half=0;hist=[];seen=new Map;sel=last=null;busy=false;
+  me=+$('color').value;$('promo').hidden=true;
+  seen.set(key(),1);draw();botTurn();
+}
+$('undo').onclick=()=>{
+  let i=hist.length-1;
+  while(i>=0&&hist[i].side!==me)i--;
+  if(i<0)return;
+  stop();
+  const h=hist[i];hist.length=i;
+  B=h.b;({side,rights,ep,half,last,seen}=h);
+  sel=null;$('promo').hidden=true;draw();
+};
+$('new').onclick=reset;
+$('color').onchange=reset;
+$('flip').onclick=()=>{flipped=!flipped;draw()};
+const ids=['level','board_','piece','dots','coords','sound'];
+const look=()=>{document.body.dataset.board=$('board_').value;document.body.dataset.piece=$('piece').value};
+try{const o=JSON.parse(localStorage.chess||'{}');for(const i of ids)if(i in o)$(i)[$(i).type==='checkbox'?'checked':'value']=o[i]}catch(e){}
+for(const i of ids)$(i).onchange=()=>{look();try{localStorage.chess=JSON.stringify(Object.fromEntries(ids.map(i=>[i,$(i)[$(i).type==='checkbox'?'checked':'value']])))}catch(e){}draw()};
+look();reset();
+</script>
+</body>
+</html>
